@@ -1,0 +1,212 @@
+{
+  "orders": {
+    "rows": 340249,
+    "cols": 15,
+    "exact_dups": 1133,
+    "columns": [
+      [
+        "order_id",
+        "object",
+        0,
+        336547
+      ],
+      [
+        "customer_id",
+        "object",
+        0,
+        40403
+      ],
+      [
+        "store_id",
+        "object",
+        0,
+        28
+      ],
+      [
+        "rider_id",
+        "object",
+        0,
+        240
+      ],
+      [
+        "city",
+        "object",
+        0,
+        13
+      ],
+      [
+        "created_at",
+        "object",
+        0,
+        333070
+      ],
+      [
+        "source_system",
+        "object",
+        0,
+        2
+      ],
+      [
+        "status",
+        "object",
+        0,
+        3
+      ],
+      [
+        "gmv",
+        "float64",
+        0,
+        105242
+      ],
+      [
+        "discount",
+        "float64",
+        0,
+        5120
+      ],
+      [
+        "delivery_fee",
+        "float64",
+        0,
+        3
+      ],
+      [
+        "promo_code",
+        "object",
+        280899,
+        2
+      ],
+      [
+        "promised_minutes",
+        "int64",
+        0,
+        2
+      ],
+      [
+        "delivered_minutes",
+        "float64",
+        18921,
+        24
+      ],
+      [
+        "is_test",
+        "bool",
+        0,
+        2
+      ]
+    ]
+  },
+  "customers": {
+    "rows": 42000,
+    "cols": 3,
+    "exact_dups": 0,
+    "columns": [
+      [
+        "customer_id",
+        "object",
+        0,
+        42000
+      ],
+      [
+        "city",
+        "object",
+        0,
+        4
+      ],
+      [
+        "signup_date",
+        "object",
+        0,
+        400
+      ]
+    ]
+  },
+  "stores": {
+    "rows": 28,
+    "cols": 3,
+    "exact_dups": 0,
+    "columns": [
+      [
+        "store_id",
+        "object",
+        0,
+        28
+      ],
+      [
+        "city",
+        "object",
+        0,
+        4
+      ],
+      [
+        "night_enabled",
+        "bool",
+        0,
+        2
+      ]
+    ]
+  },
+  "riders": {
+    "rows": 240,
+    "cols": 2,
+    "exact_dups": 0,
+    "columns": [
+      [
+        "rider_id",
+        "object",
+        0,
+        240
+      ],
+      [
+        "city",
+        "object",
+        0,
+        4
+      ]
+    ]
+  },
+  "experiment_assignment": {
+    "rows": 42000,
+    "cols": 3,
+    "exact_dups": 0,
+    "columns": [
+      [
+        "customer_id",
+        "object",
+        0,
+        42000
+      ],
+      [
+        "experiment_group",
+        "object",
+        0,
+        2
+      ],
+      [
+        "assigned_at",
+        "object",
+        0,
+        1
+      ]
+    ]
+  },
+  "cost_rider_by_hour": {
+    "rows": 24,
+    "cols": 2,
+    "exact_dups": 0,
+    "columns": [
+      [
+        "hour",
+        "int64",
+        0,
+        24
+      ],
+      [
+        "rider_cost_per_order",
+        "float64",
+        0,
+        3
+      ]
+    ]
+  }
+}

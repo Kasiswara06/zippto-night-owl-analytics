@@ -1,0 +1,3 @@
+week_label,actual,Seasonal Naive (Last Week),Moving Average (3-week),Simple Exponential Smoothing,Holt Linear Trend (Damped)
+W15,3567.0,3637.0,3578.3,3629.4,3512.5
+W16,3538.0,3637.0,3578.3,3629.4,3483.7
