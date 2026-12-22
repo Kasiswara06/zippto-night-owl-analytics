@@ -2,6 +2,7 @@
 # Compact Snappy Parquet files (< 20 MB) power the deployed dashboard.
 data/raw/*.csv
 !data/raw/experiment_assignment.csv
+!data/raw/customers.csv
 data/processed/raw_orders.csv
 data/processed/cleaned_orders.csv
 data/processed/cleaned_all_statuses.csv

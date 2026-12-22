@@ -16,17 +16,77 @@ if str(ROOT) not in sys.path:
 from src.config import CANONICAL_CITIES, COLORS, HOUR_BANDS, PROCESSED_DIR, RAW_DIR
 
 
+REQUIRED_PARQUET_OR_CSV = ["cleaned_orders", "cleaned_all_statuses", "refunds"]
+REQUIRED_PROCESSED_FILES = [
+    "store_night_ledger.csv",
+    "cleaning_audit.csv",
+    "data_quality_summary.csv",
+    "exp_outcomes.csv",
+    "exp_weekly_novelty.csv",
+    "exp_balance.csv",
+    "cohort_summary.csv",
+    "cohort_weekly_day.csv",
+    "city_customer_summary.csv",
+    "forecast_4w.csv",
+    "forecast_model_comparison.csv",
+    "forecast_validation_detail.csv",
+    "key_metrics.json",
+]
+REQUIRED_RAW_FILES = [
+    "experiment_assignment.csv",
+    "customers.csv",
+]
+
+
+def validate_dashboard_files(
+    processed_dir: Path = PROCESSED_DIR,
+    raw_dir: Path = RAW_DIR,
+) -> list[Path]:
+    """Validate all required raw and processed dashboard files exist.
+
+    Returns a list of missing file paths (empty when all required files are present).
+    """
+    missing: list[Path] = []
+    for stem in REQUIRED_PARQUET_OR_CSV:
+        if not (processed_dir / f"{stem}.parquet").exists() and not (processed_dir / f"{stem}.csv").exists():
+            missing.append(processed_dir / f"{stem}.parquet (or .csv)")
+    for fname in REQUIRED_PROCESSED_FILES:
+        p = processed_dir / fname
+        if not p.exists():
+            missing.append(p)
+    for fname in REQUIRED_RAW_FILES:
+        p = raw_dir / fname
+        if not p.exists():
+            missing.append(p)
+    return missing
+
+
 def _load_fast(stem: str) -> pd.DataFrame:
     """Prefer compact Parquet (19.6 MB vs 117 MB CSV) with CSV fallback."""
     pq = PROCESSED_DIR / f"{stem}.parquet"
     if pq.exists():
         return pd.read_parquet(pq)
-    return pd.read_csv(PROCESSED_DIR / f"{stem}.csv", low_memory=False)
+    csv_path = PROCESSED_DIR / f"{stem}.csv"
+    if csv_path.exists():
+        return pd.read_csv(csv_path, low_memory=False)
+    raise FileNotFoundError(
+        f"Missing required processed dataset: {pq} (and fallback {csv_path})."
+    )
 
 
 @st.cache_data(show_spinner=False)
 def load_dashboard_bundle() -> dict[str, Any]:
     """Load all processed datasets once and cache in memory (Parquet-accelerated)."""
+    missing = validate_dashboard_files(PROCESSED_DIR, RAW_DIR)
+    if missing:
+        missing_list = "\n".join(f"  - {p}" for p in missing)
+        raise FileNotFoundError(
+            "Dashboard startup failed — missing required data file(s):\n"
+            f"{missing_list}\n"
+            "Ensure these files are committed to Git (check .gitignore) or regenerate via "
+            "`python -m src.run_pipeline` and `python -m src.export_parquet`."
+        )
+
     cleaned = _load_fast("cleaned_orders")
     cleaned["created_at_ist"] = pd.to_datetime(cleaned["created_at_ist"])
     cleaned["order_date"] = pd.to_datetime(cleaned["order_date"]).dt.date
