@@ -49,28 +49,58 @@ def render(bundle: dict, filters: dict) -> None:
             st.info("Select 'Night' to view night customer frequency.")
 
     with col2:
+        # Dynamically filter city-level customer summary to match sidebar City filter!
         city_cust = bundle["city_cust"]
+        if filters["cities"]:
+            city_cust = city_cust.loc[city_cust["city"].isin(filters["cities"])]
         fig2 = px.bar(
             city_cust, x="city", y=["night_penetration_pct", "night_repeat_rate_pct"], barmode="group",
-            title="City-Level Night Penetration & Repeat Rate (%) — Full Dataset",
+            title="City-Level Night Penetration & Repeat Rate (%) — Filtered Cities",
             labels={"value": "%", "city": "City", "variable": "Metric"},
             color_discrete_map={"night_penetration_pct": COLORS["accent"], "night_repeat_rate_pct": COLORS["night"]},
         )
         st.plotly_chart(style_plotly(fig2), use_container_width=True)
 
-    # Cohort comparison (observational)
+    # Cohort comparison (observational — dynamically reflects active filters!)
     st.markdown("### Night vs Non-Night Customer Cohorts (Observational — NOT Causal)")
-    st.dataframe(bundle["cohort_summary"].round(2), hide_index=True, use_container_width=True)
-    st.download_button("Export Cohort Summary CSV", bundle["cohort_summary"].round(2).to_csv(index=False).encode("utf-8"), "zippto_cohort_summary.csv", "text/csv")
+    st.caption(
+        f"Computed for cities={', '.join(filters['cities'])} | "
+        f"date range={filters['date_range'][0]} to {filters['date_range'][1]} | "
+        f"weeks={len(filters['weeks'])} selected."
+    )
+    if len(df_all):
+        post_sub = df_all.loc[df_all["since_launch"]]
+        night_ids = set(post_sub.loc[post_sub["is_night"], "customer_id"].unique())
+        cust_pool = bundle["customers"].loc[bundle["customers"]["city"].isin(filters["cities"]), ["customer_id", "city"]].copy()
+        cust_pool["cohort"] = cust_pool["customer_id"].isin(night_ids).map({True: "Night Customers", False: "Non-Night Customers"})
+        day_sub = post_sub.loc[~post_sub["is_night"]]
+        d_agg = day_sub.groupby("customer_id", as_index=False).agg(day_orders=("order_id", "count"), day_gmv=("gmv", "sum"))
+        n_agg = post_sub.loc[post_sub["is_night"]].groupby("customer_id", as_index=False).agg(night_orders=("order_id", "count"))
+        c_agg = post_sub.groupby("customer_id", as_index=False).agg(total_post_cm=("contribution_margin", "sum"))
+        m = cust_pool.merge(d_agg, on="customer_id", how="left").merge(n_agg, on="customer_id", how="left").merge(c_agg, on="customer_id", how="left").fillna(0.0)
+        cohort_live = m.groupby("cohort", as_index=False).agg(
+            customers=("customer_id", "count"),
+            day_orders_per_cust=("day_orders", "mean"),
+            day_gmv_per_cust=("day_gmv", "mean"),
+            day_repeat_rate_pct=("day_orders", lambda s: (s >= 2).mean() * 100),
+            night_orders_per_cust=("night_orders", "mean"),
+            total_post_cm_per_cust=("total_post_cm", "mean"),
+        ).round(2)
+        st.dataframe(cohort_live, hide_index=True, use_container_width=True)
+        st.download_button("Export Cohort Summary CSV", cohort_live.to_csv(index=False).encode("utf-8"), "zippto_cohort_summary.csv", "text/csv")
+    else:
+        st.warning("No orders match active filters.")
 
     cw = bundle["cohort_weekly"].sort_values("week_num")
+    cw = cw.loc[cw["week_label"].isin(filters["weeks"])]
     fig3 = px.line(
         cw, x="week_label", y="day_orders_per_cust", color="cohort", markers=True,
-        title="Weekly Daytime Orders per Customer: Night vs Non-Night Cohorts (W01–W16)",
+        title="Weekly Daytime Orders per Customer: Night vs Non-Night Cohorts (All-City Baseline)",
         labels={"week_label": "Week", "day_orders_per_cust": "Day Orders / Customer", "cohort": "Cohort"},
         color_discrete_map={"Night Customers": COLORS["night"], "Non-Night Customers": COLORS["neutral"]},
     )
-    fig3.add_vline(x=7.5, line_dash="dash", line_color="#DC2626", annotation_text="Night Launch (W09)")
+    if "W08" in cw["week_label"].values and "W09" in cw["week_label"].values:
+        fig3.add_vline(x=7.5, line_dash="dash", line_color="#DC2626", annotation_text="Night Launch (W09)")
     st.plotly_chart(style_plotly(fig3), use_container_width=True)
 
     st.markdown(

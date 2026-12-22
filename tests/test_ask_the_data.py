@@ -188,3 +188,49 @@ def test_genai_features_insights_explain_and_llm_validation():
     es = generate_executive_summary(orders)
     assert es["verdict"] == "MODIFY OPERATIONS" and len(es["actions"]) >= 3
 
+
+def test_sidebar_filter_checkbox_checked_vs_unchecked():
+    """Verify Ask the Data produces distinct, accurate results when sidebar filters are applied vs ignored."""
+    orders, exp, dq, _ = _ctx()
+    narrow_cities = ["Mumbai", "Hyderabad"]
+    narrow_dates = (dt.date(2026, 10, 1), dt.date(2026, 10, 15))
+
+    # 1. City ranking question
+    q1 = "Which city has the highest night orders?"
+    r_checked = ask_assistant(q1, orders, exp, dq, city_filter=narrow_cities, date_range=narrow_dates)
+    r_unchecked = ask_assistant(q1, orders, exp, dq, city_filter=None, date_range=None)
+    assert r_checked.answered and r_unchecked.answered
+    assert set(r_checked.table["city"].tolist()) == {"Mumbai", "Hyderabad"}
+    assert set(r_unchecked.table["city"].tolist()) == {"Bengaluru", "Mumbai", "Gurugram", "Hyderabad"}
+    assert "Mumbai" in r_checked.headline
+    assert "Bengaluru" in r_unchecked.headline
+    assert r_checked.row_count_used < r_unchecked.row_count_used
+
+    # 2. Scalar GMV question
+    q2 = "What is the total GMV?"
+    g_checked = ask_assistant(q2, orders, exp, dq, city_filter=["Bengaluru"], date_range=narrow_dates)
+    g_unchecked = ask_assistant(q2, orders, exp, dq, city_filter=None, date_range=None)
+    assert g_checked.table.iloc[0]["gmv"] < g_unchecked.table.iloc[0]["gmv"]
+    expected_filtered_gmv = round(float(orders.loc[
+        (orders["city"] == "Bengaluru")
+        & (orders["order_date"] >= narrow_dates[0])
+        & (orders["order_date"] <= narrow_dates[1]),
+        "gmv",
+    ].sum()), 2)
+    assert abs(g_checked.table.iloc[0]["gmv"] - expected_filtered_gmv) < 0.05
+
+    # 3. Profitability ("Why are night orders losing money?")
+    q3 = "Why are night orders losing money?"
+    p_checked = ask_assistant(q3, orders, exp, dq, city_filter=["Hyderabad"], date_range=narrow_dates)
+    p_unchecked = ask_assistant(q3, orders, exp, dq, city_filter=None, date_range=None)
+    assert p_checked.table["city"].tolist() == ["Hyderabad"]
+    assert len(p_unchecked.table) == 4
+    assert p_checked.row_count_used < p_unchecked.row_count_used
+
+    # 4. Experiment question
+    q4 = "Does free delivery increase night orders?"
+    e_checked = ask_assistant(q4, orders, exp, dq, city_filter=["Gurugram"], date_range=narrow_dates)
+    e_unchecked = ask_assistant(q4, orders, exp, dq, city_filter=None, date_range=None)
+    assert e_checked.table["night_orders"].sum() < e_unchecked.table["night_orders"].sum()
+    assert e_checked.table["assigned_users"].sum() < e_unchecked.table["assigned_users"].sum()
+

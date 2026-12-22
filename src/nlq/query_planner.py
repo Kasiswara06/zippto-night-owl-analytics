@@ -42,8 +42,9 @@ class QueryPlan:
     is_ranking: bool = False
     is_pct_share: bool = False
 
-    # What-if scenario parameter (e.g., 30% reduction -> 0.30)
+    # What-if scenario parameters (e.g., store cost -30%, delivery/rider cost +10%)
     store_cost_reduction_pct: float | None = None
+    rider_cost_change_pct: float | None = None
 
     # Override tracking (vs global sidebar filters)
     override_sidebar_cities: bool = False

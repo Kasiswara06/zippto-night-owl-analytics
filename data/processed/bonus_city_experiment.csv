@@ -1,0 +1,5 @@
+city,n_free_delivery,n_control,free_orders_per_user,control_orders_per_user,lift_pct,free_pre_store_cm_per_user,control_pre_store_cm_per_user,pre_store_cm_diff_per_user
+Bengaluru,7255,7119,0.7359,0.6646,10.74,28.24,41.09,-12.85
+Mumbai,6387,6254,0.7681,0.6503,18.12,28.01,40.27,-12.26
+Gurugram,3729,3798,0.7654,0.628,21.88,27.93,38.35,-10.43
+Hyderabad,3727,3731,0.7124,0.6449,10.47,26.58,40.81,-14.23

@@ -1,0 +1,5 @@
+city,riders,night_stores,night_orders,orders_per_rider_night,orders_per_store_night,on_time_pct,avg_delivered_min,refund_rate_pct
+Bengaluru,60,4,10070,3.0,44.96,80.26,12.51,2.78
+Mumbai,60,4,8973,2.67,40.06,80.73,12.5,2.82
+Gurugram,60,4,5239,1.56,23.39,79.92,12.56,2.73
+Hyderabad,60,4,5061,1.51,22.59,80.08,12.51,2.4

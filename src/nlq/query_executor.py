@@ -309,6 +309,19 @@ def execute_query_plan(
             metadata={"explain_prev": True},
         )
 
+    if plan.special_handler == "schema_discovery":
+        from src.nlq.schema_discovery import build_schema_summary_df, discover_runtime_schema
+        schemas = discover_runtime_schema(df_full, experiment_assignment=experiment_assignment)
+        tbl = build_schema_summary_df(schemas)
+        sql = "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'night_owl' ORDER BY table_name, ordinal_position;"
+        return ExecutionResult(
+            plan=plan, table=tbl, sql=sql,
+            methodology="Runtime inspection of active loaded DataFrames, column types, primary keys, and date ranges.",
+            applied_filters_text="Schema discovery (no row filters applied).",
+            row_count_used=len(df_full),
+            metadata={"schemas": schemas},
+        )
+
     if plan.special_handler == "data_quality":
         sql = "-- Global ETL audit (see sql/02_data_cleaning.sql)\nSELECT COUNT(*) AS raw_rows, COUNT(DISTINCT order_id) AS unique_order_ids FROM orders_raw;"
         return ExecutionResult(
@@ -350,6 +363,265 @@ ORDER BY week_num;
             applied_filters_text=filters_text,
             row_count_used=0,
             metadata={"empty_reason": "No delivered orders match the combined filters (note: night orders only exist from 2026-09-28 to 2026-11-22 IST)."},
+        )
+
+    if plan.special_handler == "night_order_share":
+        n_ord = int(sub["is_night"].sum())
+        d_ord = int((~sub["is_night"]).sum())
+        tot = n_ord + d_ord
+        n_pct = n_ord / tot * 100 if tot else 0.0
+        d_pct = d_ord / tot * 100 if tot else 0.0
+        tbl = pd.DataFrame([
+            {"day_part": "Night (00–04 IST)", "orders": n_ord, "share_pct": round(n_pct, 2)},
+            {"day_part": "Day (04–24 IST)", "orders": d_ord, "share_pct": round(d_pct, 2)},
+        ])
+        sql = """SELECT
+    COUNT(*) FILTER (WHERE is_night = TRUE) AS night_orders,
+    COUNT(*) FILTER (WHERE is_night = FALSE) AS day_orders,
+    COUNT(*) AS total_orders,
+    ROUND(100.0 * COUNT(*) FILTER (WHERE is_night = TRUE) / NULLIF(COUNT(*), 0), 2) AS night_share_pct,
+    ROUND(100.0 * COUNT(*) FILTER (WHERE is_night = FALSE) / NULLIF(COUNT(*), 0), 2) AS day_share_pct
+FROM orders_cleaned
+WHERE since_launch = TRUE;"""
+        return ExecutionResult(
+            plan=plan, table=tbl, sql=sql,
+            methodology="Night Order Share = (Night Delivered Orders / Total Post-Launch Delivered Orders) × 100.",
+            applied_filters_text=filters_text,
+            row_count_used=tot,
+            metadata={"night_orders": n_ord, "day_orders": d_ord, "total_orders": tot, "night_share_pct": n_pct, "day_share_pct": d_pct},
+        )
+
+    if plan.special_handler == "customer_segments":
+        # Segment customers by frequency tier within the active filtered population
+        cust = sub.groupby("customer_id", as_index=False).agg(
+            orders=("order_id", "count"),
+            gmv=("gmv", "sum"),
+            cm=("contribution_margin", "sum"),
+            night_orders=("is_night", "sum"),
+        )
+        def _seg(n: int) -> str:
+            if n == 1:
+                return "1 order (One-Time)"
+            if n <= 3:
+                return "2–3 orders (Occasional)"
+            if n <= 7:
+                return "4–7 orders (Regular)"
+            return "8+ orders (Power)"
+        cust["segment"] = cust["orders"].apply(_seg)
+        order_map = {"1 order (One-Time)": 1, "2–3 orders (Occasional)": 2, "4–7 orders (Regular)": 3, "8+ orders (Power)": 4}
+        tbl = cust.groupby("segment", as_index=False).agg(
+            customers=("customer_id", "count"),
+            orders=("orders", "sum"),
+            gmv=("gmv", "sum"),
+            total_cm=("cm", "sum"),
+            avg_cm_per_cust=("cm", "mean"),
+        )
+        tot_cm = tbl["total_cm"].sum()
+        tbl["cm_share_pct"] = np.where(tot_cm != 0, tbl["total_cm"] / tot_cm * 100, 0.0)
+        tbl["_o"] = tbl["segment"].map(order_map)
+        tbl = tbl.sort_values("total_cm", ascending=False).drop(columns=["_o"]).round(2).reset_index(drop=True)
+        sql = """WITH cust AS (
+    SELECT customer_id, COUNT(*) AS orders, SUM(gmv) AS gmv, SUM(contribution_margin) AS cm
+    FROM orders_cleaned
+    WHERE since_launch = TRUE
+    GROUP BY customer_id
+)
+SELECT CASE WHEN orders = 1 THEN '1 order'
+            WHEN orders <= 3 THEN '2-3 orders'
+            WHEN orders <= 7 THEN '4-7 orders'
+            ELSE '8+ orders' END AS segment,
+       COUNT(*) AS customers, SUM(orders) AS orders,
+       ROUND(SUM(cm)::numeric, 0) AS total_cm,
+       ROUND(AVG(cm)::numeric, 2) AS avg_cm_per_cust
+FROM cust GROUP BY 1 ORDER BY total_cm DESC;"""
+        return ExecutionResult(
+            plan=plan, table=tbl, sql=sql,
+            methodology="Customer frequency segmentation computed on active filtered delivered orders; anonymized customer IDs only (zero PII).",
+            applied_filters_text=filters_text,
+            row_count_used=len(sub),
+            metadata={"chart_hint": "customer_segments"},
+        )
+
+    if plan.special_handler == "cm_decline_drivers":
+        # Compare peak-CM week vs lowest-CM week (or first 4 vs last 4 weeks) in active slice
+        wk = sub.groupby("week_num", as_index=False).agg(
+            orders=("order_id", "count"),
+            aov=("gmv", "mean"),
+            discount_ord=("discount", "mean"),
+            deliv_fee_ord=("delivery_fee", "mean"),
+            net_rev_ord=("net_revenue", "mean"),
+            rider_ord=("rider_cost", "mean"),
+            pkg_ord=("packaging_cost", "mean"),
+            store_ord=("night_store_cost_allocated", "mean"),
+            cm_ord=("contribution_margin", "mean"),
+        ).sort_values("week_num").reset_index(drop=True)
+        if len(wk) < 2:
+            return ExecutionResult(
+                plan=plan, table=wk, sql="-- Need >=2 weeks to decompose CM change.",
+                methodology="Period-over-period CM decomposition requires at least 2 weeks.",
+                applied_filters_text=filters_text, row_count_used=len(sub),
+                metadata={"single_week": True},
+            )
+        mid = len(wk) // 2
+        early_wks = wk.iloc[:mid]["week_num"].tolist()
+        late_wks = wk.iloc[mid:]["week_num"].tolist()
+        e_df = sub.loc[sub["week_num"].isin(early_wks)]
+        l_df = sub.loc[sub["week_num"].isin(late_wks)]
+        def _vec(x: pd.DataFrame) -> dict[str, float]:
+            return {
+                "net_rev": float(x["net_revenue"].mean()),
+                "goods_gp": float(x["goods_revenue"].mean()),
+                "deliv_fee": float(x["delivery_fee"].mean()),
+                "rider": float(x["rider_cost"].mean()),
+                "pkg": float(x["packaging_cost"].mean()),
+                "store": float(x["night_store_cost_allocated"].mean()),
+                "cm": float(x["contribution_margin"].mean()),
+                "orders": float(len(x)),
+                "discount": float(x["discount"].mean()),
+            }
+        ev, lv = _vec(e_df), _vec(l_df)
+        rows = [
+            {"driver": "Goods GP (22% net of disc)", "early_inr_ord": round(ev["goods_gp"], 2), "late_inr_ord": round(lv["goods_gp"], 2), "cm_impact_inr_ord": round(lv["goods_gp"] - ev["goods_gp"], 2)},
+            {"driver": "Delivery Fee Revenue", "early_inr_ord": round(ev["deliv_fee"], 2), "late_inr_ord": round(lv["deliv_fee"], 2), "cm_impact_inr_ord": round(lv["deliv_fee"] - ev["deliv_fee"], 2)},
+            {"driver": "Rider Cost (expense)", "early_inr_ord": round(-ev["rider"], 2), "late_inr_ord": round(-lv["rider"], 2), "cm_impact_inr_ord": round(-(lv["rider"] - ev["rider"]), 2)},
+            {"driver": "Packaging Cost (expense)", "early_inr_ord": round(-ev["pkg"], 2), "late_inr_ord": round(-lv["pkg"], 2), "cm_impact_inr_ord": round(-(lv["pkg"] - ev["pkg"]), 2)},
+            {"driver": "Fixed Night Store Cost / Ord", "early_inr_ord": round(-ev["store"], 2), "late_inr_ord": round(-lv["store"], 2), "cm_impact_inr_ord": round(-(lv["store"] - ev["store"]), 2)},
+            {"driver": "TOTAL CM / ORDER", "early_inr_ord": round(ev["cm"], 2), "late_inr_ord": round(lv["cm"], 2), "cm_impact_inr_ord": round(lv["cm"] - ev["cm"], 2)},
+        ]
+        tbl = pd.DataFrame(rows)
+        sql = """SELECT CASE WHEN week_num <= 12 THEN 'Early Half (W09-W12)' ELSE 'Late Half (W13-W16)' END AS half_period,
+       COUNT(*) AS orders,
+       ROUND(AVG(goods_revenue)::numeric, 2) AS goods_gp_ord,
+       ROUND(AVG(delivery_fee)::numeric, 2) AS deliv_fee_ord,
+       ROUND(AVG(rider_cost)::numeric, 2) AS rider_ord,
+       ROUND(AVG(night_store_cost_allocated)::numeric, 2) AS store_ord,
+       ROUND(AVG(contribution_margin)::numeric, 2) AS cm_ord
+FROM orders_cleaned
+WHERE since_launch = TRUE AND is_night = TRUE
+GROUP BY 1 ORDER BY 1;"""
+        return ExecutionResult(
+            plan=plan, table=tbl, sql=sql,
+            methodology=f"Exact additive decomposition of CM/order delta between W{min(early_wks):02d}–W{max(early_wks):02d} and W{min(late_wks):02d}–W{max(late_wks):02d}.",
+            applied_filters_text=filters_text,
+            row_count_used=len(sub),
+            metadata={"early_label": f"W{min(early_wks):02d}–W{max(early_wks):02d}", "late_label": f"W{min(late_wks):02d}–W{max(late_wks):02d}", "cm_delta": lv["cm"] - ev["cm"], "early_cm": ev["cm"], "late_cm": lv["cm"], "early_orders": len(e_df), "late_orders": len(l_df), "store_impact": -(lv["store"] - ev["store"]), "chart_hint": "cm_drivers"},
+        )
+
+    if plan.special_handler == "discount_vs_profit":
+        r_val, p_val = stats.pearsonr(sub["discount"].to_numpy(), sub["contribution_margin"].to_numpy()) if len(sub) > 5 and sub["discount"].std() > 0 else (0.0, 1.0)
+        # Bucketed comparison
+        bins = [-0.01, 0.0, 50.0, 1000.0]
+        labels = ["No Discount (₹0)", "Moderate (₹1–₹50)", "High (>₹50)"]
+        tmp = sub.copy()
+        tmp["disc_bucket"] = pd.cut(tmp["discount"], bins=bins, labels=labels)
+        tbl = tmp.groupby("disc_bucket", observed=False, as_index=False).agg(
+            orders=("order_id", "count"),
+            avg_gmv=("gmv", "mean"),
+            avg_discount=("discount", "mean"),
+            avg_cm_per_order=("contribution_margin", "mean"),
+            total_cm=("contribution_margin", "sum"),
+        ).round(2)
+        # Sample up to 2,000 points reproducibly for smooth scatter rendering
+        samp = sub[["discount", "contribution_margin", "day_part", "gmv"]].sample(
+            n=min(2000, len(sub)), random_state=42
+        )
+        sql = """SELECT CASE WHEN discount = 0 THEN 'No Discount (0)'
+            WHEN discount <= 50 THEN 'Moderate (1-50)'
+            ELSE 'High (>50)' END AS disc_bucket,
+       COUNT(*) AS orders,
+       ROUND(AVG(gmv)::numeric, 2) AS avg_gmv,
+       ROUND(AVG(discount)::numeric, 2) AS avg_discount,
+       ROUND(AVG(contribution_margin)::numeric, 2) AS avg_cm_per_order,
+       ROUND(SUM(contribution_margin)::numeric, 0) AS total_cm
+FROM orders_cleaned
+WHERE status = 'DELIVERED'
+GROUP BY 1 ORDER BY avg_discount ASC;"""
+        return ExecutionResult(
+            plan=plan, table=tbl, sql=sql,
+            methodology="Pearson correlation computed on ALL filtered delivered orders; scatter chart plots a reproducible 2,000-order random sample for responsiveness.",
+            applied_filters_text=filters_text,
+            row_count_used=len(sub),
+            metadata={"pearson_r": float(r_val), "p_value": float(p_val), "scatter_df": samp, "chart_hint": "scatter_discount"},
+        )
+
+    if plan.special_handler == "what_if_rider_cost":
+        pct = float(plan.rider_cost_change_pct or 0.10)
+        rows = []
+        for dp, grp in sub.groupby("day_part"):
+            curr_rider = float(grp["rider_cost"].sum())
+            delta_rider = curr_rider * pct
+            curr_cm = float(grp["contribution_margin"].sum())
+            new_cm = curr_cm - delta_rider
+            n = len(grp)
+            rows.append({
+                "day_part": dp,
+                "orders": n,
+                "current_rider_cost": round(curr_rider, 0),
+                "rider_cost_delta": round(delta_rider, 0),
+                "current_cm_per_ord": round(curr_cm / n, 2),
+                "new_cm_per_ord": round(new_cm / n, 2),
+                "current_total_cm": round(curr_cm, 0),
+                "new_total_cm": round(new_cm, 0),
+            })
+        tbl = pd.DataFrame(rows).sort_values("day_part", ascending=False).reset_index(drop=True)
+        sql = f"""SELECT day_part,
+       COUNT(*) AS orders,
+       ROUND(SUM(rider_cost)::numeric, 0) AS current_rider_cost,
+       ROUND((SUM(rider_cost) * {pct:.4f})::numeric, 0) AS rider_cost_delta,
+       ROUND(AVG(contribution_margin)::numeric, 2) AS current_cm_per_ord,
+       ROUND(((SUM(contribution_margin) - SUM(rider_cost) * {pct:.4f}) / COUNT(*))::numeric, 2) AS new_cm_per_ord
+FROM orders_cleaned
+WHERE since_launch = TRUE
+GROUP BY day_part ORDER BY day_part DESC;"""
+        return ExecutionResult(
+            plan=plan, table=tbl, sql=sql,
+            methodology=f"Sensitivity model changing rider delivery cost by {pct*100:+.1f}% while holding volume, GMV, discounts, fees, packaging, and fixed store cost constant.",
+            applied_filters_text=filters_text,
+            row_count_used=len(sub),
+            metadata={"rider_change_pct": pct * 100, "chart_hint": "what_if_rider"},
+        )
+
+    if plan.special_handler == "before_after_launch":
+        rows = []
+        for label, mask in [
+            ("Before Launch (W01–W08)", ~sub["since_launch"]),
+            ("After Launch (W09–W16)", sub["since_launch"]),
+        ]:
+            g = sub.loc[mask]
+            if len(g) == 0:
+                continue
+            gmv = float(g["gmv"].sum())
+            rf = float(g["refund_gmv"].sum())
+            rows.append({
+                "period": label,
+                "orders": int(len(g)),
+                "night_orders": int(g["is_night"].sum()),
+                "gmv": round(gmv, 2),
+                "refund_gmv": round(rf, 2),
+                "refund_rate_pct": round(rf / gmv * 100, 2) if gmv > 0 else 0.0,
+                "aov": round(float(g["gmv"].mean()), 2),
+                "on_time_pct": round(float(g["is_on_time"].mean() * 100), 2),
+                "cm_per_order": round(float(g["contribution_margin"].mean()), 2),
+                "total_cm": round(float(g["contribution_margin"].sum()), 2),
+            })
+        tbl = pd.DataFrame(rows)
+        sql = """SELECT CASE WHEN since_launch THEN 'After Launch (W09-W16)' ELSE 'Before Launch (W01-W08)' END AS period,
+       COUNT(*) AS orders,
+       COUNT(*) FILTER (WHERE is_night) AS night_orders,
+       ROUND(SUM(gmv)::numeric, 2) AS gmv,
+       ROUND(SUM(refund_gmv)::numeric, 2) AS refund_gmv,
+       ROUND(100.0 * SUM(refund_gmv) / NULLIF(SUM(gmv), 0), 2) AS refund_rate_pct,
+       ROUND(AVG(contribution_margin)::numeric, 2) AS cm_per_order,
+       ROUND(SUM(contribution_margin)::numeric, 2) AS total_cm
+FROM orders_cleaned
+WHERE status = 'DELIVERED'
+GROUP BY 1 ORDER BY 1 DESC;"""
+        return ExecutionResult(
+            plan=plan, table=tbl, sql=sql,
+            methodology="Side-by-side comparison of Pre-Launch (W01–W08) vs Post-Launch (W09–W16) delivered orders. Date sidebar filter overridden to include both halves.",
+            applied_filters_text=filters_text,
+            row_count_used=len(sub),
+            metadata={"chart_hint": "before_after"},
         )
 
     if plan.special_handler == "business_recommendation":

@@ -16,10 +16,14 @@ def render(bundle: dict, filters: dict) -> None:
     city_scope = st.multiselect(
         "Forecast scope (Cities)", ["Bengaluru", "Mumbai", "Gurugram", "Hyderabad"],
         default=filters["cities"],
+        key=f"fc_cities_{'_'.join(sorted(filters['cities']))}",
     )
     cleaned = bundle["cleaned"]
     if city_scope:
         cleaned = cleaned.loc[cleaned["city"].isin(city_scope)]
+    if len(cleaned.loc[cleaned["since_launch"] & cleaned["is_night"]]) == 0:
+        st.warning("Select at least one city with post-launch night orders to generate a forecast.")
+        return
 
     fc_res = forecast_night_demand(cleaned, horizon=4)
     hist = fc_res["weekly_history"]

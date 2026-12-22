@@ -126,7 +126,66 @@ def build_auto_chart(exec_res: ExecutionResult):
         )
         return _style(fig)
 
-    if plan.special_handler in {"data_quality", "explain_previous", "business_recommendation"} or meta.get("scalar") or len(plan.dimensions) == 0:
+    if plan.special_handler == "night_order_share":
+        fig = px.pie(
+            tbl, names="day_part", values="orders", hole=0.45,
+            title="Post-Launch Order Share: Night vs Day",
+            color="day_part",
+            color_discrete_map={"Night (00–04 IST)": COLORS["night"], "Day (04–24 IST)": COLORS["day"]},
+        )
+        return _style(fig, 340)
+
+    if plan.special_handler == "customer_segments":
+        fig = px.bar(
+            tbl, x="segment", y="total_cm", text_auto=",.0f",
+            color=tbl["total_cm"].apply(lambda v: "Profit" if v >= 0 else "Loss"),
+            color_discrete_map={"Profit": COLORS["positive"], "Loss": COLORS["negative"]},
+            title="Total Contribution Margin by Customer Frequency Segment (₹)",
+            labels={"segment": "Customer Segment", "total_cm": "Total CM (₹)"},
+        )
+        fig.add_hline(y=0, line_color="#0F172A", line_width=1)
+        fig.update_layout(showlegend=False)
+        return _style(fig)
+
+    if plan.special_handler == "cm_decline_drivers" and not meta.get("single_week"):
+        d_tbl = tbl.loc[tbl["driver"] != "TOTAL CM / ORDER"]
+        fig = px.bar(
+            d_tbl, x="driver", y="cm_impact_inr_ord", text_auto="+.2f",
+            color=d_tbl["cm_impact_inr_ord"].apply(lambda v: "Positive" if v >= 0 else "Negative"),
+            color_discrete_map={"Positive": COLORS["positive"], "Negative": COLORS["negative"]},
+            title=f"CM/Order Change Attribution ({meta['early_label']} → {meta['late_label']})",
+            labels={"driver": "Component", "cm_impact_inr_ord": "Impact (₹ / Order)"},
+        )
+        fig.add_hline(y=0, line_color="#0F172A", line_width=1)
+        fig.update_layout(showlegend=False)
+        return _style(fig)
+
+    if plan.special_handler == "discount_vs_profit" and "scatter_df" in meta:
+        samp = meta["scatter_df"]
+        fig = px.scatter(
+            samp, x="discount", y="contribution_margin", color="day_part", opacity=0.55,
+            color_discrete_map={"Night": COLORS["night"], "Day": COLORS["day"]},
+            title=f"Discount vs Contribution Margin per Order (r = {meta['pearson_r']:.3f}, sample n={len(samp):,})",
+            labels={"discount": "Discount (₹)", "contribution_margin": "Contribution Margin (₹)", "day_part": "Window"},
+        )
+        fig.add_hline(y=0, line_dash="dash", line_color=COLORS["negative"])
+        return _style(fig, 380)
+
+    if plan.special_handler == "what_if_rider_cost":
+        fig = go.Figure()
+        fig.add_trace(go.Bar(x=tbl["day_part"], y=tbl["current_cm_per_ord"], name="Current CM/Ord", marker_color=COLORS["primary"]))
+        fig.add_trace(go.Bar(x=tbl["day_part"], y=tbl["new_cm_per_ord"], name=f"Scenario ({meta['rider_change_pct']:+.0f}% Rider Cost)", marker_color=COLORS["negative"] if meta["rider_change_pct"] > 0 else COLORS["positive"]))
+        fig.add_hline(y=0, line_color="#0F172A", line_width=1)
+        fig.update_layout(barmode="group", title="CM per Order: Current vs Rider Cost Scenario (₹)", yaxis_title="₹ / Order")
+        return _style(fig, 340)
+
+    if plan.special_handler == "before_after_launch":
+        fig = go.Figure()
+        fig.add_trace(go.Bar(x=tbl["period"], y=tbl["orders"], name="Delivered Orders", marker_color=COLORS["accent"], text=tbl["orders"], textposition="outside"))
+        fig.update_layout(title="Before vs After Launch: Delivered Orders", yaxis_title="Orders")
+        return _style(fig, 340)
+
+    if plan.special_handler in {"data_quality", "explain_previous", "business_recommendation", "schema_discovery"} or meta.get("scalar") or len(plan.dimensions) == 0:
         return None
 
     # Dynamic chart selection based on primary dimension & metric

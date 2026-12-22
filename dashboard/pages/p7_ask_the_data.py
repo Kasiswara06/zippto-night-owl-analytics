@@ -74,6 +74,12 @@ def _render_response(res, idx: int, expanded_default: bool = False) -> None:
     if res.plan.follow_up_used:
         st.caption("Follow-up context applied from your previous turn (explicit values always override context).")
 
+    # Structured Senior-Analyst Brief (B-G) when relevant
+    if getattr(res, "analyst_sections", None):
+        with st.expander("Senior Analyst Brief (Why / How / Evidence / Recommendation / Limitations)", expanded=True):
+            for sec_title, sec_body in res.analyst_sections.items():
+                st.markdown(f"**{sec_title}:** {sec_body}")
+
     with st.expander("Methodology, Parsed Query Plan & PostgreSQL SQL", expanded=expanded_default):
         st.markdown(f"**Calculation methodology:** {res.methodology}")
         st.markdown(
@@ -105,6 +111,12 @@ def render(bundle: dict, filters: dict) -> None:
         st.session_state["nlq_context"] = ConversationContext()
     if "nlq_pending_query" not in st.session_state:
         st.session_state["nlq_pending_query"] = None
+    if "nlq_last_query" not in st.session_state:
+        st.session_state["nlq_last_query"] = None
+    if "nlq_last_pre_context" not in st.session_state:
+        st.session_state["nlq_last_pre_context"] = ConversationContext()
+    if "nlq_last_filter_sig" not in st.session_state:
+        st.session_state["nlq_last_filter_sig"] = None
 
     # Prompt controls
     with st.form("nlq_form", clear_on_submit=True):
@@ -120,7 +132,8 @@ def render(bundle: dict, filters: dict) -> None:
     use_filters = opt_l.checkbox(
         "Apply sidebar City & Date Range filters",
         value=True,
-        help="Explicit cities or date ranges in your question automatically override sidebar filters (disclosed transparently).",
+        key="nlq_use_sidebar_filters",
+        help="When checked, sidebar City & Date Range filters are applied before metrics are calculated. When unchecked, the full dataset is used. Explicit cities/dates in a question still override sidebar filters (disclosed below).",
     )
     opt_m.caption(f"Context: `{st.session_state['nlq_context'].to_summary()}`")
     if opt_e.button("Explain numbers", use_container_width=True, disabled=not st.session_state["nlq_history"]):
@@ -130,29 +143,83 @@ def render(bundle: dict, filters: dict) -> None:
         st.session_state["nlq_history"] = []
         st.session_state["nlq_context"] = ConversationContext()
         st.session_state["nlq_pending_query"] = None
+        st.session_state["nlq_last_query"] = None
+        st.session_state["nlq_last_pre_context"] = ConversationContext()
+        st.session_state["nlq_last_filter_sig"] = None
         st.rerun()
 
-    # Handle click from starter chips or form submit
+    # Build explicit active filter parameters & cache-busting signature
+    eff_sidebar_cities = list(filters["cities"]) if use_filters else None
+    eff_sidebar_dates = tuple(filters["date_range"]) if use_filters else None
+    current_filter_sig = (
+        bool(use_filters),
+        tuple(sorted(eff_sidebar_cities)) if eff_sidebar_cities is not None else None,
+        tuple(str(d) for d in eff_sidebar_dates) if eff_sidebar_dates is not None else None,
+    )
+
+    # Display live Active Query Context bar (always reflects current checkbox + sidebar state)
+    full_min = bundle["cleaned"]["order_date"].min()
+    full_max = bundle["cleaned"]["order_date"].max()
+    if use_filters:
+        ctx_badge = "<span style='background:#DCFCE7;color:#166534;padding:2px 8px;border-radius:10px;font-weight:700;font-size:0.75rem;'>APPLIED</span>"
+        ctx_cities = ", ".join(eff_sidebar_cities) if eff_sidebar_cities else "All 4 cities"
+        ctx_dates = f"{eff_sidebar_dates[0]} to {eff_sidebar_dates[1]}" if eff_sidebar_dates else f"{full_min} to {full_max}"
+    else:
+        ctx_badge = "<span style='background:#E2E8F0;color:#334155;padding:2px 8px;border-radius:10px;font-weight:700;font-size:0.75rem;'>IGNORED (FULL DATASET)</span>"
+        ctx_cities = "All 4 cities (Bengaluru, Mumbai, Gurugram, Hyderabad)"
+        ctx_dates = f"{full_min} to {full_max} (Full 16 weeks)"
+    st.markdown(
+        f"<div style='background:#F8FAFC;border:1px solid #CBD5E1;border-radius:6px;padding:8px 12px;"
+        f"font-size:0.82rem;color:#1E293B;margin:4px 0 12px 0;'>"
+        f"<strong>Active Query Context:</strong> Sidebar Filters {ctx_badge} &nbsp;|&nbsp; "
+        f"<strong>Cities:</strong> {ctx_cities} &nbsp;|&nbsp; "
+        f"<strong>Date Range:</strong> {ctx_dates}"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+    # Handle click from starter chips or form submit OR automatic re-execution when checkbox/sidebar changes
     active_query = None
+    is_filter_rerun = False
     if st.session_state["nlq_pending_query"]:
         active_query = st.session_state["nlq_pending_query"]
         st.session_state["nlq_pending_query"] = None
     elif submitted:
         active_query = user_input
+    elif (
+        st.session_state["nlq_last_query"] is not None
+        and st.session_state["nlq_last_filter_sig"] != current_filter_sig
+    ):
+        # Checkbox toggled or sidebar City/Date Range changed -> invalidate stale answer and recompute!
+        active_query = st.session_state["nlq_last_query"]
+        is_filter_rerun = True
 
     if active_query is not None:
+        # Use pre-query context when re-running due to filter toggle so it never mis-fires as a new follow-up
+        base_ctx = (
+            st.session_state["nlq_last_pre_context"]
+            if is_filter_rerun
+            else st.session_state["nlq_context"]
+        )
         with st.spinner("Analyzing Zippto dataset..."):
             res = ask_assistant(
                 question=active_query,
                 cleaned_orders=bundle["cleaned"],
                 experiment_assignment=bundle["exp_assign"],
                 dq_summary=bundle["dq_summary"],
-                city_filter=filters["cities"] if use_filters else None,
-                date_range=filters["date_range"] if use_filters else None,
-                context=st.session_state["nlq_context"],
+                city_filter=eff_sidebar_cities,
+                date_range=eff_sidebar_dates,
+                context=base_ctx,
             )
+            st.session_state["nlq_last_query"] = active_query
+            st.session_state["nlq_last_pre_context"] = base_ctx
+            st.session_state["nlq_last_filter_sig"] = current_filter_sig
             st.session_state["nlq_context"] = res.updated_context
-            st.session_state["nlq_history"].append(res)
+            if is_filter_rerun and st.session_state["nlq_history"]:
+                # Replace stale latest result cleanly instead of duplicating the same question
+                st.session_state["nlq_history"][-1] = res
+            else:
+                st.session_state["nlq_history"].append(res)
 
     # Show latest answer prominently
     if st.session_state["nlq_history"]:

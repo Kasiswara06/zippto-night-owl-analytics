@@ -33,7 +33,7 @@ Zippto should **neither continue Night Owl as-is nor shut it down completely**. 
 
 ### 4. Financial Risks, Opportunities & Operational Improvements
 - **Risks:** Consolidating Gurugram & Hyderabad (4→2 stores each) could lengthen delivery radius and erode SLA; ending free delivery could create short-term churn slightly larger than Week 8's parity implies.
-- **Opportunities (Exact Reconciled Bridge):** Actual Night CM (**−₹6.32 L**) **+** ending free delivery (**+₹2.63 L** incremental variable margin) **+** consolidating 4 underutilized stores in Gurugram & Hyderabad (**+₹5.15 L** fixed store cost saved) = projected **+₹1.47 L per 8 weeks** (~**+₹9.6 L annualized**).
+- **Opportunities (Exact Reconciled Bridge — Projected, Not Yet Realized):** Actual Night CM (**−₹6.32 L**) **+** projected savings from ending free delivery (**+₹2.63 L** incremental variable margin) **+** projected fixed cost reduction from consolidating 4 underutilized stores in Gurugram & Hyderabad (**+₹5.15 L**) = projected **+₹1.47 L per 8 weeks** (~**+₹9.6 L annualized**). *None of these projected savings are realized profit until implemented and verified post-change.*
 - **Operational levers:** (a) Close the ₹100 AOV gap vs day (₹475.08 vs ₹575.30) via a ₹399–499 minimum cart or small-basket fee; (b) investigate the **2.72% night refund rate** (50% higher than daytime's 1.81%) with shift-level quality audits.
 
 ---

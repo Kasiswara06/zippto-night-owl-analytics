@@ -11,7 +11,7 @@ from typing import Any
 
 import pandas as pd
 
-from src.nlq.answer_generator import generate_answer
+from src.nlq.answer_generator import build_analyst_sections, generate_answer
 from src.nlq.llm_adapter import get_llm_status, llm_plan_question, llm_polish_explanation
 from src.nlq.query_executor import ExecutionResult, execute_query_plan
 from src.nlq.query_planner import ConversationContext, QueryPlan
@@ -89,6 +89,7 @@ class AssistantResponse:
     suggested_questions: list[str] = field(default_factory=list)
     answered: bool = True
     engine_mode: str = "Deterministic Engine (No API Key Configured)"
+    analyst_sections: dict[str, str] = field(default_factory=dict)
 
 
 # Backward-compatible alias for earlier callers/tests
@@ -182,6 +183,7 @@ def ask_assistant(
             explanation = polished
 
     chart = build_auto_chart(exec_res)
+    analyst_sections = build_analyst_sections(exec_res, headline, explanation)
     new_ctx = _update_context(context, exec_res)
     if plan.status == "ok" and plan.special_handler != "explain_previous":
         new_ctx.last_headline = headline
@@ -206,6 +208,7 @@ def ask_assistant(
         suggested_questions=plan.suggested_questions,
         answered=answered,
         engine_mode=engine_mode,
+        analyst_sections=analyst_sections,
     )
 
 

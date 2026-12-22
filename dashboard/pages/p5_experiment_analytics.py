@@ -94,6 +94,20 @@ def render(bundle: dict, filters: dict) -> None:
     st.dataframe(disp, hide_index=True, use_container_width=True)
     st.download_button("Export Experiment Outcomes CSV", outcomes.to_csv(index=False).encode("utf-8"), "zippto_experiment_outcomes.csv", "text/csv")
 
-    with st.expander("Randomization Balance Check (Baseline W01–W08)"):
+    with st.expander("Randomization Balance & Contamination Check (Baseline W01–W08)"):
         st.dataframe(balance.round(4), hide_index=True, use_container_width=True)
-        st.caption("SRM chi-square p = 0.3389; City distribution chi-square p = 0.4925. Account tenure shows SMD = −0.026 (negligible practical imbalance; p = 0.009 due to n = 42,000).")
+        st.caption(
+            "SRM chi-square p = 0.3389; City distribution chi-square p = 0.4925. Account tenure shows SMD = −0.026 "
+            "(negligible practical imbalance; p = 0.009 due to n = 42,000). "
+            "Contamination audit: 0 control night orders got ₹0 fee; 0 free-delivery night orders paid ₹25; "
+            "0 users switched groups; 0 daytime orders received free delivery (all 144,383 paid ₹15)."
+        )
+
+    # Bonus: City-level experiment breakdown
+    if "city_exp" in bundle.get("bonus", {}):
+        st.markdown("### City-Level Experiment Breakdown (Active City Filter)")
+        ce = bundle["bonus"]["city_exp"]
+        ce_f = ce.loc[ce["city"].isin(filters["cities"])]
+        if len(ce_f):
+            st.dataframe(ce_f, hide_index=True, use_container_width=True)
+            st.download_button("Export City Experiment CSV", ce_f.to_csv(index=False).encode("utf-8"), "zippto_city_experiment.csv", "text/csv")

@@ -95,7 +95,8 @@ def _extract_metrics(q: str) -> list[str]:
             hits.append((priority, m))
 
     # High-precision checks
-    if re.search(r"\b(repeat rate|repeat %|repeat percentage|retention rate)\b", q):
+    if re.search(r"\b(repeat rate|repeat %|repeat percentage|retention rate)\b", q) or \
+       re.search(r"\b(at least (?:two|2)|(?:two|2) or more|>=\s*2)\b.*\b(orders?|night)\b", q):
         _add("repeat_rate", 1)
     elif re.search(r"\b(repeat customers?|returning customers?|multi-order customers?)\b", q):
         _add("repeat_customers", 1)
@@ -273,6 +274,88 @@ def parse_question(
             )
 
     # 4. Special high-value analytical handlers
+    if re.search(r"\b(what datasets?|what tables?|available (?:tables?|columns?|datasets?|schema)|show schema|data dictionary)\b", q):
+        return QueryPlan(
+            raw_question=raw,
+            intent="schema_discovery",
+            special_handler="schema_discovery",
+            override_sidebar_cities=True,
+            override_sidebar_dates=True,
+            override_reason="Schema discovery inspects the full dataset structure.",
+        )
+
+    if re.search(r"\b(customer segment|segments?|which segment|order frequency tier|rfm|power users?)\b", q):
+        cities = _extract_cities(raw)
+        day_part = "Night" if re.search(r"\b(night|late[- ]?night|midnight)\b", q) else ("Day" if re.search(r"\bday(time)?\b", q) else None)
+        return QueryPlan(
+            raw_question=raw,
+            intent="customer_segments",
+            special_handler="customer_segments",
+            metrics=["contribution_margin", "orders", "gmv"],
+            cities=cities or None,
+            day_part=day_part,
+            time_scope="since_launch",
+        )
+
+    if re.search(r"\b(caused? the decline|why did .* (?:decline|drop|fall|decrease)|margin decline|driver.*decline|decompose.*margin|change in contribution margin)\b", q):
+        cities = _extract_cities(raw)
+        day_part = "Night" if re.search(r"\b(night|late[- ]?night|midnight)\b", q) else ("Day" if re.search(r"\bday(time)?\b", q) else None)
+        return QueryPlan(
+            raw_question=raw,
+            intent="cm_decline_drivers",
+            special_handler="cm_decline_drivers",
+            metrics=["cm_per_order", "contribution_margin"],
+            cities=cities or None,
+            day_part=day_part or "Night",
+            time_scope="since_launch",
+        )
+
+    if re.search(r"\b(relationship between|correlation between|correlate\w*|scatter|affect\w*.*profit\w*|impact of discount\w*)\b", q) and re.search(r"\bdiscount\w*", q) and re.search(r"\b(profit\w*|margin\w*|contribution\w*|cm)\b", q):
+        cities = _extract_cities(raw)
+        day_part = "Night" if re.search(r"\b(night|late[- ]?night|midnight)\b", q) else ("Day" if re.search(r"\bday(time)?\b", q) else None)
+        return QueryPlan(
+            raw_question=raw,
+            intent="discount_vs_profit",
+            special_handler="discount_vs_profit",
+            metrics=["discount", "cm_per_order"],
+            cities=cities or None,
+            day_part=day_part,
+            time_scope="since_launch" if day_part == "Night" else "all_time",
+        )
+
+    if re.search(r"\b(what (?:would )?happens? if|what if|simulate|scenario|if .* (?:increas\w*|decreas\w*|rise\w*|rose|drop\w*|cut\w*|reduc\w*|higher|lower))\b", q) and re.search(r"\b(delivery costs?|rider costs?|fleet costs?)\b", q):
+        pct_match = PCT_RE.search(q)
+        mag = float(pct_match.group(1)) / 100.0 if pct_match else 0.10
+        mag = max(0.01, min(2.0, mag))
+        is_decrease = bool(re.search(r"\b(decreas|reduc|cut|lower|drop|cheaper)\b", q))
+        signed_pct = -mag if is_decrease else mag
+        cities = _extract_cities(raw)
+        day_part = "Night" if re.search(r"\b(night|late[- ]?night|midnight)\b", q) else ("Day" if re.search(r"\bday(time)?\b", q) else None)
+        return QueryPlan(
+            raw_question=raw,
+            intent="what_if_rider_cost",
+            special_handler="what_if_rider_cost",
+            metrics=["contribution_margin", "cm_per_order", "rider_cost"],
+            dimensions=["day_part"],
+            cities=cities or None,
+            day_part=day_part,
+            time_scope="since_launch",
+            rider_cost_change_pct=signed_pct,
+        )
+
+    if re.search(r"\b(before (?:vs|and|or) after launch|pre[- ]?launch (?:vs|and|or) post[- ]?launch|pre and post launch|before and after night)\b", q):
+        cities = _extract_cities(raw)
+        return QueryPlan(
+            raw_question=raw,
+            intent="before_after_launch",
+            special_handler="before_after_launch",
+            metrics=["orders", "gmv", "refund_gmv", "refund_rate", "aov", "cm_per_order", "contribution_margin"],
+            cities=cities or None,
+            time_scope="all_time",
+            override_sidebar_dates=True,
+            override_reason="Before vs After Launch compares Pre-Launch (W01–W08) against Post-Launch (W09–W16).",
+        )
+
     if re.search(r"\b(how did you calculate|explain (?:the )?numbers|which records were included|which filters were applied|which sql|show (?:the )?sql|explain this result|explain that|where did (?:that|this) number come from)\b", q):
         return QueryPlan(
             raw_question=raw,
@@ -363,13 +446,32 @@ def parse_question(
         )
 
     if re.search(r"\b(duplicates?|utc|timestamp|data quality|test orders?|cleaning|cleaned rows?|raw rows?)\b", q):
+        dq_focus = "all"
+        if re.search(r"\bduplicates?\b", q) and not re.search(r"\butc\b", q):
+            dq_focus = "duplicates"
+        elif re.search(r"\b(utc|timestamp)\b", q) and not re.search(r"\bduplicates?\b", q):
+            dq_focus = "utc"
+        elif re.search(r"\btest orders?\b", q):
+            dq_focus = "test"
         return QueryPlan(
             raw_question=raw,
-            intent="data_quality",
+            intent=f"data_quality_{dq_focus}" if dq_focus != "all" else "data_quality",
             special_handler="data_quality",
             override_sidebar_cities=True,
             override_sidebar_dates=True,
             override_reason="Data-quality audit counts apply globally to raw orders.csv.",
+        )
+
+    if re.search(r"\b(percentage|percent|%|share|proportion)\b", q) and re.search(r"\b(night|late[- ]?night|midnight)\b", q) and not re.search(r"\b(repeat|refund|on[- ]?time|late|margin|discount|customer|at least)\b", q):
+        cities = _extract_cities(raw)
+        return QueryPlan(
+            raw_question=raw,
+            intent="night_order_share",
+            special_handler="night_order_share",
+            metrics=["orders"],
+            dimensions=["day_part"],
+            cities=cities or None,
+            time_scope="since_launch",
         )
 
     if re.search(r"\b(first four weeks|first 4 weeks|early weeks)\b", q) and re.search(r"\b(last four weeks|last 4 weeks|recent weeks)\b", q):
@@ -517,7 +619,7 @@ def parse_question(
             dims.append("city")
 
     # Explicit multi-city comparison with NO metric -> handle ambiguity cleanly!
-    is_comparison = bool(re.search(r"\b(compare|comparison|vs|versus|difference between|between)\b", q)) or len(cities) >= 2
+    is_comparison = bool(re.search(r"\b(compare|comparison|vs|versus|difference between|between|for night and day|night and day)\b", q)) or len(cities) >= 2 or ("day_part" in dims)
     if is_comparison and len(cities) >= 2 and not metrics and not follow_up_used:
         return QueryPlan(
             raw_question=raw,
@@ -559,6 +661,19 @@ def parse_question(
             ],
         )
 
+    # Always include GMV and Refunded GMV alongside Refund Rate for full transparency
+    if "refund_rate" in metrics:
+        for extra_m in ("refund_gmv", "gmv"):
+            if extra_m not in metrics:
+                metrics.append(extra_m)
+
+    # Check broad "Compare Night and Day" -> full comparative matrix when user asks generally or about profitability
+    if "day_part" in dims and re.search(r"\b(compare|vs|versus|and)\b", q) and not cities and not stores:
+        if len(metrics) == 0 or (metrics == ["cm_per_order"] and "profitability" in q) or (len(metrics) == 1 and metrics[0] in {"orders", "gmv"} and "profit" not in q and "refund" not in q and "aov" not in q and "time" not in q and "on_time" not in q):
+            metrics = ["orders", "gmv", "refund_gmv", "refund_rate", "aov", "on_time_rate", "cm_per_order", "contribution_margin"]
+            if "profitability" in q:
+                metrics = ["cm_per_order", "contribution_margin", "orders", "gmv", "refund_gmv", "refund_rate", "aov"]
+
     # Default metric if only dimension specified (e.g., "show orders by city" already has metric; "compare weekday and weekend" -> orders & gmv)
     if not metrics:
         metrics = ["orders", "gmv"]
@@ -594,7 +709,7 @@ def parse_question(
         limit = 15  # default top-15 anonymized customer table
 
     # Repeat-rate overview if asking "repeat rate" without explicit grouping
-    if metrics == ["repeat_rate"] and not dims and not cities and not stores:
+    if metrics[0] == "repeat_rate" and not dims and not cities and not stores:
         return QueryPlan(
             raw_question=raw,
             intent="repeat_overview",

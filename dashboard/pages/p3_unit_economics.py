@@ -126,3 +126,22 @@ def render(bundle: dict, filters: dict) -> None:
         st.plotly_chart(style_plotly(fig_s, 360), use_container_width=True)
         st.dataframe(st_df.round(2), hide_index=True, use_container_width=True)
         st.download_button("Export Store Profitability CSV", st_df.round(2).to_csv(index=False).encode("utf-8"), "zippto_store_night_profitability.csv", "text/csv")
+
+    # Bonus: Break-even sensitivity, rider efficiency & pre/post daytime cannibalization check
+    bonus = bundle.get("bonus", {})
+    if bonus:
+        st.markdown("---")
+        b_col1, b_col2 = st.columns(2)
+        if "breakeven" in bonus:
+            with b_col1:
+                st.markdown("### Break-Even Sensitivity (Orders / Store-Night)")
+                st.caption("Fixed night store cost ₹2,300/night, ₹58 rider, ₹7 pkg, 22% margin, actual avg discount rate.")
+                st.dataframe(bonus["breakeven"], hide_index=True, use_container_width=True)
+        if "efficiency" in bonus:
+            with b_col2:
+                st.markdown("### Night Rider & Store Operational Efficiency")
+                eff_f = bonus["efficiency"].loc[bonus["efficiency"]["city"].isin(filters["cities"])]
+                st.dataframe(eff_f, hide_index=True, use_container_width=True)
+        if "pre_post_day" in bonus:
+            st.markdown("### Pre-Launch vs Post-Launch Daytime Benchmark (Cannibalization Check)")
+            st.dataframe(bonus["pre_post_day"], hide_index=True, use_container_width=True)
